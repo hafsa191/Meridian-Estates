@@ -1,3 +1,8 @@
+import VapiModule from '@vapi-ai/web';
+
+const Vapi = (
+  (VapiModule as any).default ?? VapiModule
+) as typeof VapiModule;
 export type VapiCallStatus = 'idle' | 'connecting' | 'connected' | 'ended' | 'error';
 
 export type MicrophonePermissionState =
@@ -192,93 +197,111 @@ export async function requestMicrophoneAccess(): Promise<{
   }
 }
 
-/**
- * Integration Entry Point: Start an AI Voice Consultation via Vapi.
- *
- * When you connect @vapi-ai/web later:
- * 1. Install `@vapi-ai/web` and instantiate `new Vapi(clientConfig.publicKey)`.
- * 2. Attach `call-start`, `call-end`, `message`, and `error` listeners to drive callbacks.
- * 3. Call `await vapi.start(clientConfig.assistantId, { variableValues: context })`.
- */
+// Meridian browser voice v1
+type VoiceClient = InstanceType<typeof import('@vapi-ai/web').default>;
+type LiveSession = {
+  sdk?: VoiceClient;
+  finish: (reason?: string) => void;
+};
+let live: LiveSession | undefined;
+
 export async function startVapiConsultationSession(
-  context: VapiConsultationContext,
-  callbacks: VapiSessionCallbacks
+  context: VapiConsultationContext, callbacks: VapiSessionCallbacks
 ): Promise<void> {
+  if (live) return;
+  const config = getVapiClientConfig();
+  const summary: VapiConsultationSummary = {
+    ...EMPTY_CONSULTATION_SUMMARY, transcriptSnippet: [], isPlaceholder: false
+  };
+  let started = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  const emit = () => {
+    if (started) summary.durationSec = Math.floor((Date.now() - started) / 1000);
+    callbacks.onSummaryChange({...summary});
+  };
+  const session: LiveSession = {
+    finish(reason) {
+      if (live !== session) return;
+      live = undefined;
+      clearTimeout(timer);
+      clearInterval(ticker);
+      summary.outcome = reason || (started ? 'Ended' : 'Cancelled');
+      emit();
+      callbacks.onError(reason || null);
+      callbacks.onStatusChange(reason ? 'error' : 'ended');
+    }
+  };
+  live = session;
   callbacks.onError(null);
   callbacks.onStatusChange('connecting');
-  callbacks.onMicrophoneChange('checking');
-
-  const [micResult, serverStatus] = await Promise.all([
-    requestMicrophoneAccess(),
-    fetchVapiServerStatus(),
-  ]);
-
-  callbacks.onMicrophoneChange(micResult.state);
-
-  if (micResult.state === 'denied' || micResult.state === 'unsupported') {
-    callbacks.onStatusChange('error');
-    callbacks.onError(
-      micResult.error ||
-        'Microphone access is required before connecting an AI voice consultation.'
-    );
-    return;
-  }
-
-  const clientConfig = getVapiClientConfig();
-
-  // Honest integration check: do not fake a connected voice call when Vapi keys are absent.
-  if (!clientConfig.clientConfigured) {
-    callbacks.onStatusChange('error');
-    callbacks.onSummaryChange({
-      ...EMPTY_CONSULTATION_SUMMARY,
-      extractedCriteria: context.preferredArea
-        ? `Pending context: ${context.leadIntent} in ${context.preferredArea}`
-        : `Pending context: ${context.leadIntent} consultation`,
+  emit();
+  if (!config.clientConfigured) return session.finish('Set VITE_VAPI_PUBLIC_KEY and VITE_VAPI_ASSISTANT_ID and restart Vite.');
+  const stop = async () => { try { await session.sdk?.stop(); } catch { /* already disconnected */ } };
+  try {
+    callbacks.onMicrophoneChange('checking');
+    const mic = await requestMicrophoneAccess();
+    if (live !== session) return;
+    callbacks.onMicrophoneChange(mic.state);
+    if (mic.state !== 'granted') return session.finish(mic.error || 'Allow microphone access and try again.');
+    // const {default: Vapi} = await import('@vapi-ai/web');
+    if (live !== session) return;
+    const sdk = new Vapi(config.publicKey);
+    session.sdk = sdk;
+    sdk.on('call-start', () => {
+      if (live !== session) { void stop(); return; }
+      if (started) return;
+      clearTimeout(timer);
+      started = Date.now();
+      callbacks.onStatusChange('connected');
+      emit();
+      ticker = setInterval(emit, 1000);
     });
-    callbacks.onError(
-      serverStatus.webhookConfigured
-        ? 'Vapi client credentials (VITE_VAPI_PUBLIC_KEY and VITE_VAPI_ASSISTANT_ID) are not configured yet. Connect the Vapi Web SDK in src/services/vapiVoiceService.ts to start live calls.'
-        : 'Vapi voice credentials are not configured yet. Add your Vapi public key, assistant ID, and VAPI_WEBHOOK_SECRET later to enable live voice calls, or submit a written inquiry below.'
-    );
-    return;
-  }
+    sdk.on('message', (m: any) => {
+      if (live !== session || m?.type !== 'transcript' || m.transcriptType !== 'final' || typeof m.transcript !== 'string') return;
+      summary.transcriptSnippet = [...summary.transcriptSnippet, (m.role === 'user' ? 'You' : 'AI') + ': ' + m.transcript].slice(-12);
+      emit();
+    });
+    sdk.on('call-end', () => session.finish());
+    sdk.on('error', () => {
+      if (live !== session) return;
+      session.finish('Call failed. Check the assistant, free balance, microphone and connection. You can use the written inquiry form.');
+      void stop();
+    });
+    timer = setTimeout(() => { session.finish('Voice connection timed out. Try a written inquiry.'); void stop(); }, 35000);
+    const result = await sdk.start(config.assistantId, { variableValues: {
+      leadIntent: context.leadIntent, preferredArea: context.preferredArea || '', clientName: context.clientName || ''
+    }});
+    if (live !== session) { await stop(); return; }
+    if (result && result.id) { summary.callId = result.id; emit(); }
+  } 
+  // catch {
+  //   session.finish('Unable to start the call. Check microphone permission, SDK and Vapi settings.');
+  //   await stop();
+  // }
+   catch (error) {
+    console.error("Vapi connection error:", error);
 
-  // TODO: Replace this placeholder block with actual @vapi-ai/web SDK initialization:
-  // const vapi = new Vapi(clientConfig.publicKey);
-  // vapi.on('call-start', () => callbacks.onStatusChange('connected'));
-  // vapi.on('call-end', () => callbacks.onStatusChange('ended'));
-  // vapi.on('error', (err) => { callbacks.onStatusChange('error'); callbacks.onError(err.message); });
-  // await vapi.start(clientConfig.assistantId, { variableValues: context });
-  callbacks.onStatusChange('error');
-  callbacks.onError(
-    'Vapi SDK client initialization is ready to be connected in startVapiConsultationSession().'
-  );
+    session.finish(
+        error instanceof Error
+            ? error.message
+            : "Vapi connection failed"
+    );
+
+    await stop();
+}
 }
 
-/**
- * Integration Entry Point: End an active or connecting Vapi Voice Consultation.
- *
- * When @vapi-ai/web is connected, invoke `vapi.stop()` here before updating state.
- */
 export async function endVapiConsultationSession(
   callbacks: Pick<VapiSessionCallbacks, 'onStatusChange' | 'onError'>
 ): Promise<void> {
-  // TODO: Stop active Vapi Web SDK instance here (e.g., `activeVapiInstance?.stop()`).
-  callbacks.onError(null);
-  callbacks.onStatusChange('ended');
+  const current = live;
+  if (!current) { callbacks.onStatusChange('ended'); return; }
+  current.finish();
+  try { await current.sdk?.stop(); }
+  catch { callbacks.onError('Stop failed. Close this tab and check the Vapi call log.'); }
 }
 
-/**
- * Integration Entry Point: Persist a completed Vapi consultation summary into PostgreSQL.
- *
- * Once live Vapi calls produce a structured summary on the frontend or webhook,
- * dispatch it to `/api/public/inquiries` or let `/api/webhooks/vapi` update the lead.
- */
-export async function submitConsultationSummaryPlaceholder(
-  _summary: VapiConsultationSummary
-): Promise<{ queued: boolean; reason: string }> {
-  return {
-    queued: false,
-    reason: 'Vapi live transcript sync will activate automatically once Vapi credentials are configured.',
-  };
+export async function submitConsultationSummaryPlaceholder(_summary: VapiConsultationSummary) {
+  return { queued: false, reason: 'Browser calling alone does not confirm database storage.' };
 }

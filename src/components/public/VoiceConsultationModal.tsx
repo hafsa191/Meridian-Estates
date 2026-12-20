@@ -72,7 +72,7 @@ export function VoiceConsultationModal({
   });
 
   const clientConfig = getVapiClientConfig();
-  const isVapiReady = clientConfig.clientConfigured && serverStatus.webhookConfigured;
+  const isVapiReady = clientConfig.clientConfigured;
 
   useEffect(() => {
     if (!open) return;
@@ -92,6 +92,7 @@ export function VoiceConsultationModal({
 
     return () => {
       active = false;
+      void endVapiConsultationSession({ onStatusChange: () => {}, onError: () => {} });
     };
   }, [open]);
 
@@ -142,7 +143,7 @@ export function VoiceConsultationModal({
       open={open}
       onClose={handleClose}
       title="AI Voice Match Consultation"
-      subtitle="Modular Vapi voice concierge interface · Safe to preview without credentials"
+      subtitle="Calls may be transcribed and stored. Start only if you agree."
       maxWidth="max-w-2xl"
     >
       <div className="space-y-5">
@@ -352,7 +353,7 @@ export function VoiceConsultationModal({
           </button>
         </div>
 
-        {/* Consultation Summary Placeholder */}
+        {/* Live conversation */}
         <div
           className="rounded-xl border p-4 space-y-3"
           style={{
@@ -361,12 +362,12 @@ export function VoiceConsultationModal({
           }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold">Consultation Summary Placeholder</h3>
+            <h3 className="text-xs font-bold">Live conversation</h3>
             <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--theme-text-muted)' }}>
               {isVapiReady ? (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-                  <span>Vapi integration ready</span>
+                  <span>Browser keys loaded</span>
                 </>
               ) : (
                 <span>Awaiting Vapi API credentials</span>
@@ -382,7 +383,7 @@ export function VoiceConsultationModal({
               </span>
             </div>
             <div>
-              <span style={{ color: 'var(--theme-text-muted)' }}>Webhook Sync: </span>
+              <span style={{ color: 'var(--theme-text-muted)' }}>Webhook configuration: </span>
               <span className="font-medium">
                 {serverStatus.webhookConfigured ? 'Configured' : 'Not configured yet'}
               </span>
@@ -393,7 +394,7 @@ export function VoiceConsultationModal({
             {summary.extractedCriteria
               ? `${summary.extractedCriteria}. `
               : ''}
-            Once Vapi Web SDK credentials and <code className="font-mono-num">VAPI_WEBHOOK_SECRET</code> are connected, this section will display the live call transcript, extracted budget and bedroom criteria, and matched verified properties.
+            {summary.transcriptSnippet.join(" • ") || "Final transcript lines appear here during the call."}
           </p>
         </div>
 
@@ -407,8 +408,8 @@ export function VoiceConsultationModal({
           </span>
           <button
             type="button"
-            onClick={() => {
-              onClose();
+            onClick={async () => {
+              await handleClose();
               onSwitchToWrittenForm(leadIntent === 'Sell' ? 'Seller' : 'Buy');
             }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap"
