@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Estates",
+  "description": "AI-powered luxury property brokerage platform with outbound voice agent qualification, PostgreSQL lead management, dynamic theme branding, and executive admin portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
